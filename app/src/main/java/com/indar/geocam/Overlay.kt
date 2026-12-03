@@ -79,11 +79,11 @@ fun drawCompass(c: Canvas, cx: Float, cy: Float, r: Float, hd: Float) {
 }
 
 /** Gambar semua keterangan pada kanvas tegak (lebar w, tinggi h). */
-fun stamp(ctx: Context, c: Canvas, w: Int, h: Int, l: Location?, hd: Float, ad: List<String>, t: Long, idx: Int) {
-    val ts = w * 0.04f
+fun stamp(ctx: Context, c: Canvas, w: Int, h: Int, l: Location?, hd: Float, ad: List<String>, t: Long, idx: Int, layer: String) {
+    val ts = w * 0.021f   // tinggi blok teks sekitar 70% tinggi peta
     val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE; textSize = ts; textAlign = Paint.Align.RIGHT
-        setShadowLayer(ts / 8, 1f, 1f, Color.BLACK)
+        setShadowLayer(ts / 7, 1f, 1f, Color.BLACK)
     }
     val lines = mutableListOf(
         SimpleDateFormat("d MMM yyyy HH.mm.ss", Locale("id")).format(Date(t)),
@@ -95,19 +95,19 @@ fun stamp(ctx: Context, c: Canvas, w: Int, h: Int, l: Location?, hd: Float, ad: 
         lines += "Speed:%.1fkm/h".format(Locale.US, l.speed * 3.6f)
     }
     lines += "Index number: $idx"
-    var y = h - ts * 0.3f
-    for (s in lines.reversed()) { c.drawText(s, w - ts * 0.3f, y, p); y -= ts * 1.1f }
+    var y = h - ts * 0.35f
+    for (s in lines.reversed()) { c.drawText(s, w - ts * 0.4f, y, p); y -= ts * 1.12f }
     drawCompass(c, w * 0.1f, w * 0.1f, w * 0.095f, hd)
     if (l != null) {
         val s = (w * 0.3f).toInt()
-        val m = TileMap.render(ctx, l.latitude, l.longitude, l.latitude, l.longitude, s, true)
+        val m = TileMap.render(ctx, TileMap.layer(layer), l.latitude, l.longitude, l.latitude, l.longitude, s, true)
         c.drawBitmap(m, 0f, (h - s).toFloat(), Paint().apply { alpha = 215 })
         m.recycle()
     }
 }
 
-/** Dekode JPEG asli (resolusi penuh), gambar keterangan, simpan. Tanpa memutar piksel: orientasi lewat EXIF. */
-fun savePhoto(ctx: Context, bytes: ByteArray, rot: Int, l: Location?, hd: Float, ad: List<String>, t: Long, idx: Int): Boolean {
+/** Dekode JPEG asli (resolusi penuh), gambar keterangan, simpan. Orientasi lewat EXIF. */
+fun savePhoto(ctx: Context, bytes: ByteArray, rot: Int, l: Location?, hd: Float, ad: List<String>, t: Long, idx: Int, layer: String): Boolean {
     try {
         var bmp: Bitmap? = null
         for (ss in intArrayOf(1, 2, 4)) {
@@ -129,7 +129,7 @@ fun savePhoto(ctx: Context, bytes: ByteArray, rot: Int, l: Location?, hd: Float,
             180 -> { c.translate(sw, sh); c.rotate(180f) }
             270 -> { c.translate(uh, 0f); c.rotate(90f) }
         }
-        stamp(ctx, c, uw.toInt(), uh.toInt(), l, hd, ad, t, idx)
+        stamp(ctx, c, uw.toInt(), uh.toInt(), l, hd, ad, t, idx, layer)
         c.restore()
         val dir = ctx.getExternalFilesDir(android.os.Environment.DIRECTORY_PICTURES)
         val f = File(dir, "GEO_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(t)) + "_$idx.jpg")

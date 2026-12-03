@@ -2,12 +2,22 @@ package com.indar.geocam
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.hardware.*
-import android.location.*
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
-import androidx.camera.core.*
+import androidx.activity.compose.BackHandler
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -53,36 +63,26 @@ private fun makeCapture(highRes: Boolean): ImageCapture {
 fun CameraScreen(onGallery: () -> Unit) {
     val ctx = LocalContext.current
     val owner = LocalLifecycleOwner.current
+    val prefs = remember { ctx.getSharedPreferences("geocam", 0) }
     var loc by remember { mutableStateOf<Location?>(null) }
     var heading by remember { mutableFloatStateOf(0f) }
     var addrInfo by remember { mutableStateOf<Pair<List<String>, Location>?>(null) }
     var busy by remember { mutableStateOf(false) }
-    var dl by remember { mutableStateOf("") }
+    var front by remember { mutableStateOf(false) }
+    var flash by remember { mutableStateOf(false) }
+    var hasFlash by remember { mutableStateOf(false) }
+    var showMap by remember { mutableStateOf(false) }
+    var layerId by remember { mutableStateOf(prefs.getString("layer", "voy") ?: "voy") }
+    var lastGeo by remember { mutableLongStateOf(0L) }
+    var capture by remember { mutableStateOf<ImageCapture?>(null) }
     val camExec = remember { Executors.newSingleThreadExecutor() }
     val work = remember { Executors.newSingleThreadExecutor() }
     val main = remember { Handler(Looper.getMainLooper()) }
-    var capture by remember { mutableStateOf(makeCapture(true)) }
     val pv = remember { PreviewView(ctx) }
+    val lm = remember { ctx.getSystemService(LocationManager::class.java) }
 
-    LaunchedEffect(Unit) {
-        val p = ProcessCameraProvider.getInstance(ctx).get()
-        p.unbindAll()
-        try {
-            val prev = Preview.Builder().build().also { it.setSurfaceProvider(pv.surfaceProvider) }
-            p.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, prev, capture)
-        } catch (e: Exception) {
-            p.unbindAll()
-            val c2 = makeCapture(false)
-            val prev = Preview.Builder().build().also { it.setSurfaceProvider(pv.surfaceProvider) }
-            p.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, prev, c2)
-            capture = c2
-        }
-    }
-
-    DisposableEffect(Unit) {
-        val lm = ctx.getSystemService(LocationManager::class.java)
-        var lastGeo = 0L
-        val ll = LocationListener { l ->
+    val ll = remember {
+        LocationListener { l ->
             loc = l
             if (System.currentTimeMillis() - lastGeo > 60000) {
                 lastGeo = System.currentTimeMillis()
@@ -92,11 +92,50 @@ fun CameraScreen(onGallery: () -> Unit) {
                 }
             }
         }
-        try {
-            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, ll, Looper.getMainLooper())
-            lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let { loc = it }
-        } catch (_: SecurityException) { }
+    }
 
+    fun startGps() {
+        try { lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, ll, Looper.getMainLooper()) }
+        catch (_: SecurityException) { }
+    }
+
+    fun syncGps() {
+        try {
+            lm.sendExtraCommand(LocationManager.GPS_PROVIDER, "force_xtra_injection", null)
+            lm.sendExtraCommand(LocationManager.GPS_PROVIDER, "force_time_injection", null)
+        } catch (_: Exception) { }
+        lm.removeUpdates(ll)
+        startGps()
+        lastGeo = 0L
+        Toast.makeText(ctx, "Menyinkronkan GPS. Tunggu 10 sampai 30 detik di tempat terbuka.", Toast.LENGTH_LONG).show()
+    }
+
+    fun setLayer(id: String) {
+        layerId = id
+        prefs.edit().putString("layer", id).apply()
+    }
+
+    LaunchedEffect(front) {
+        val p = ProcessCameraProvider.getInstance(ctx).get()
+        val sel = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+        fun prev() = Preview.Builder().build().also { it.setSurfaceProvider(pv.surfaceProvider) }
+        p.unbindAll()
+        var cap = makeCapture(true)
+        val cam = try {
+            p.bindToLifecycle(owner, sel, prev(), cap)
+        } catch (e: Exception) {
+            p.unbindAll()
+            cap = makeCapture(false)
+            p.bindToLifecycle(owner, sel, prev(), cap)
+        }
+        capture = cap
+        hasFlash = cam.cameraInfo.hasFlashUnit()
+        if (!hasFlash) flash = false
+    }
+
+    DisposableEffect(Unit) {
+        startGps()
+        try { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let { loc = it } } catch (_: SecurityException) { }
         val sm = ctx.getSystemService(SensorManager::class.java)
         val sl = object : SensorEventListener {
             val r = FloatArray(9); val r2 = FloatArray(9); val o = FloatArray(3)
@@ -117,23 +156,29 @@ fun CameraScreen(onGallery: () -> Unit) {
     val mapBmp by produceState<Bitmap?>(
         null,
         loc?.let { (it.latitude * 20000).roundToInt() },
-        loc?.let { (it.longitude * 20000).roundToInt() }
+        loc?.let { (it.longitude * 20000).roundToInt() },
+        layerId
     ) {
         val l = loc
         if (l != null) value = withContext(Dispatchers.IO) {
-            TileMap.render(ctx, l.latitude, l.longitude, l.latitude, l.longitude, 400, true)
+            TileMap.render(ctx, TileMap.layer(layerId), l.latitude, l.longitude, l.latitude, l.longitude, 400, true)
         }
     }
 
+    val hdView = if (front) (heading + 180f) % 360f else heading
+
     fun shoot() {
+        val cap = capture ?: return
         if (busy) return
         busy = true
+        cap.flashMode = if (flash && hasFlash && !front) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
         val l = loc
-        val h = heading
+        val h = hdView
         val t = System.currentTimeMillis()
+        val ly = layerId
         val ad = addrInfo?.takeIf { l != null && l.distanceTo(it.second) < 1000f }?.first ?: emptyList()
         val idx = Store.nextIndex(ctx)
-        capture.takePicture(camExec, object : ImageCapture.OnImageCapturedCallback() {
+        cap.takePicture(camExec, object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureSuccess(img: ImageProxy) {
                 val rot = img.imageInfo.rotationDegrees
                 val bytes = try {
@@ -142,7 +187,7 @@ fun CameraScreen(onGallery: () -> Unit) {
                 } finally { img.close() }
                 main.post { busy = false }
                 work.execute {
-                    val ok = savePhoto(ctx, bytes, rot, l, h, ad, t, idx)
+                    val ok = savePhoto(ctx, bytes, rot, l, h, ad, t, idx, ly)
                     main.post { Toast.makeText(ctx, if (ok) "Tersimpan" else "Gagal menyimpan foto", Toast.LENGTH_SHORT).show() }
                 }
             }
@@ -152,23 +197,7 @@ fun CameraScreen(onGallery: () -> Unit) {
         })
     }
 
-    fun downloadMap() {
-        val l = loc
-        if (l == null) { Toast.makeText(ctx, "Tunggu GPS terkunci dulu", Toast.LENGTH_SHORT).show(); return }
-        if (dl.isNotEmpty()) return
-        dl = "Mengunduh peta 0%"
-        thread {
-            val ok = try {
-                TileMap.prefetch(ctx, l.latitude, l.longitude) { d, t -> dl = "Mengunduh peta ${d * 100 / t}%" }
-            } catch (e: Throwable) { 0 }
-            main.post {
-                dl = ""
-                Toast.makeText(ctx, if (ok > 0) "Peta tersimpan ($ok petak)" else "Gagal. Periksa internet.", Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-
-    val hd = heading.roundToInt() % 360
+    val hd = hdView.roundToInt() % 360
     val dial = remember(hd) {
         Bitmap.createBitmap(240, 240, Bitmap.Config.ARGB_8888).also { drawCompass(Canvas(it), 120f, 120f, 112f, hd.toFloat()) }
     }
@@ -176,25 +205,36 @@ fun CameraScreen(onGallery: () -> Unit) {
     Box(Modifier.fillMaxSize()) {
         AndroidView({ pv }, Modifier.fillMaxSize())
 
-        Column(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp)
-            .background(C(0x66000000)).padding(6.dp)) {
-            Text("$hd° ${dirOf(heading)}", color = C.White)
-            val l = loc
-            if (l == null) Text("Mencari GPS…", color = C.White)
-            else {
-                Text("%.6f, %.6f".format(Locale.US, l.latitude, l.longitude), color = C.White)
-                Text("Alt %.0f m  •  %.1f km/h".format(Locale.US, l.altitude, l.speed * 3.6f), color = C.White)
+        Column(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.background(C(0x66000000)).padding(6.dp)) {
+                Text("$hd° ${dirOf(hdView)}", color = C.White)
+                val l = loc
+                if (l == null) Text("Mencari GPS…", color = C.White)
+                else {
+                    Text("%.6f, %.6f".format(Locale.US, l.latitude, l.longitude), color = C.White)
+                    Text("Alt %.0f m  •  %.1f km/h".format(Locale.US, l.altitude, l.speed * 3.6f), color = C.White)
+                    if (l.hasAccuracy()) {
+                        val col = if (l.accuracy <= 10f) C(0xFF66BB6A) else if (l.accuracy <= 30f) C(0xFFFFCA28) else C(0xFFEF5350)
+                        Text("Akurasi ±%.0f m".format(Locale.US, l.accuracy), color = col)
+                    }
+                }
             }
+            Button(onClick = { syncGps() }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text("Sinkron GPS") }
         }
 
         Image(dial.asImageBitmap(), null, Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp).size(84.dp))
 
-        if (dl.isNotEmpty()) Text(dl, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 70.dp)
-            .background(C(0xCC000000)).padding(8.dp), color = C.White)
+        if (hasFlash && !front) Button(
+            onClick = { flash = !flash },
+            Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 100.dp, end = 8.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = if (flash) C(0xFFFFC107) else C(0xAA000000),
+                contentColor = if (flash) C.Black else C.White),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+        ) { Text(if (flash) "Blitz ON" else "Blitz OFF") }
 
         mapBmp?.let {
             Image(it.asImageBitmap(), null, Modifier.align(Alignment.BottomStart).padding(bottom = 110.dp)
-                .size(130.dp).alpha(0.85f))
+                .size(130.dp).alpha(0.85f).clickable { showMap = true })
         }
 
         Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp).fillMaxWidth(),
@@ -202,7 +242,12 @@ fun CameraScreen(onGallery: () -> Unit) {
             Button(onClick = onGallery) { Text("Galeri") }
             Box(Modifier.size(76.dp).border(4.dp, C.White, CircleShape).padding(8.dp)
                 .background(if (busy) C.Gray else C.White, CircleShape).clickable { shoot() })
-            OutlinedButton(onClick = { downloadMap() }) { Text("Unduh peta") }
+            OutlinedButton(onClick = { front = !front }) { Text(if (front) "Kamera belakang" else "Kamera depan") }
+        }
+
+        if (showMap) {
+            BackHandler { showMap = false }
+            MapScreen(loc, layerId, { setLayer(it) }, { syncGps() }, { showMap = false })
         }
     }
 }

@@ -2,32 +2,60 @@ package com.indar.geocam
 
 import android.content.Context
 import android.graphics.*
+import android.util.LruCache
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.*
 
-/** Peta offline buatan sendiri: ubin disimpan di HP, tanpa pustaka peta. */
+class Layer(
+    val id: String, val label: String, val attr: String, val maxZt: Int, val ext: String,
+    val urls: (Int, Int, Int) -> List<String>,
+    val fallback: ((Int, Int, Int) -> String)? = null
+)
+
+/** Peta offline buatan sendiri: ubin disimpan di HP. */
 object TileMap {
-    private const val Z = 17
-    private const val T = 512      // ukuran ubin @2x
-    private const val WIN = 640    // lebar jendela peta (px nominal)
+    private const val WIN = 640
     private val subs = arrayOf("a", "b", "c", "d")
 
-    private fun dir(ctx: Context) = File(ctx.getExternalFilesDir(null), "tiles17")
-    private fun file(ctx: Context, x: Int, y: Int) = File(dir(ctx), "$x/$y.png")
+    val VOY = Layer("voy", "Default", "© OpenStreetMap © CARTO", 19, "png",
+        { z, x, y -> listOf("https://${subs[(x + y) % 4]}.basemaps.cartocdn.com/rastertiles/voyager/$z/$x/$y@2x.png") },
+        { z, x, y -> "https://tile.openstreetmap.org/$z/$x/$y.png" })
+    val SAT = Layer("sat", "Satelit", "Imagery © Esri, Maxar, Earthstar Geographics", 17, "jpg",
+        { z, x, y -> listOf("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/$z/$y/$x") })
 
-    private fun px(lat: Double, lon: Double): DoubleArray {
-        val n = (1 shl Z).toDouble()
+    fun layer(id: String) = if (id == "sat") SAT else VOY
+
+    fun wx(lon: Double) = (lon + 180.0) / 360.0
+    fun wy(lat: Double): Double {
         val r = Math.toRadians(lat)
-        return doubleArrayOf((lon + 180.0) / 360.0 * n, (1.0 - ln(tan(r) + 1.0 / cos(r)) / PI) / 2.0 * n)
+        return (1.0 - ln(tan(r) + 1.0 / cos(r)) / PI) / 2.0
     }
 
-    fun fetch(ctx: Context, x: Int, y: Int, bulk: Boolean): Boolean {
-        val f = file(ctx, x, y)
-        if (f.exists() && f.length() > 0) return true
-        val urls = mutableListOf("https://${subs[(x + y) % 4]}.basemaps.cartocdn.com/rastertiles/voyager/$Z/$x/$y@2x.png")
-        if (!bulk) urls += "https://tile.openstreetmap.org/$Z/$x/$y.png"
+    private fun target(ctx: Context, L: Layer, z: Int, x: Int, y: Int) =
+        File(ctx.getExternalFilesDir(null), "tiles/${L.id}/$z/$x/$y.${L.ext}")
+
+    private fun file(ctx: Context, L: Layer, z: Int, x: Int, y: Int): File {
+        val f = target(ctx, L, z, x, y)
+        if (!f.exists() && L.id == "voy" && z == 17) {
+            val old = File(ctx.getExternalFilesDir(null), "tiles17/$x/$y.png")   // unduhan versi lama
+            if (old.exists()) return old
+        }
+        return f
+    }
+
+    fun fetch(ctx: Context, L: Layer, z: Int, x: Int, y: Int, bulk: Boolean): Boolean {
+        val have = file(ctx, L, z, x, y)
+        if (have.exists() && have.length() > 0) return true
+        val f = target(ctx, L, z, x, y)
+        val urls = L.urls(z, x, y).toMutableList()
+        if (!bulk) L.fallback?.let { urls += it(z, x, y) }
         for (u in urls) {
             try {
                 val c = URL(u).openConnection() as HttpURLConnection
@@ -46,54 +74,94 @@ object TileMap {
         return false
     }
 
-    /** Unduh ubin radius ~3 km dari titik. Mengembalikan jumlah ubin yang berhasil. */
-    fun prefetch(ctx: Context, lat: Double, lon: Double, onProgress: (Int, Int) -> Unit): Int {
-        val c = px(lat, lon)
-        val cx = c[0].toInt()
-        val cy = c[1].toInt()
-        val r = 10
-        val offs = (-r..r).flatMap { dy -> (-r..r).map { dx -> dx to dy } }.sortedBy { it.first * it.first + it.second * it.second }
-        var ok = 0
-        var done = 0
-        for ((dx, dy) in offs) {
-            if (fetch(ctx, cx + dx, cy + dy, true)) ok++
-            done++
-            if (done % 5 == 0) onProgress(done, offs.size)
-            if (done >= 8 && ok == 0) break   // tidak ada internet
-        }
-        return ok
+    // ---- cache memori + pemuatan latar belakang (untuk peta layar penuh)
+    private val mem = LruCache<String, Bitmap>(48)
+    private val pool = Executors.newFixedThreadPool(4)
+    private val busy = ConcurrentHashMap.newKeySet<String>()
+    private val failed = ConcurrentHashMap<String, Long>()
+    private fun key(L: Layer, z: Int, x: Int, y: Int) = "${L.id}/$z/$x/$y"
+
+    fun peek(L: Layer, z: Int, x: Int, y: Int): Bitmap? = mem.get(key(L, z, x, y))
+
+    fun loadSync(ctx: Context, L: Layer, z: Int, x: Int, y: Int, download: Boolean): Bitmap? {
+        val k = key(L, z, x, y)
+        mem.get(k)?.let { return it }
+        if (!file(ctx, L, z, x, y).exists() && download) fetch(ctx, L, z, x, y, false)
+        val f = file(ctx, L, z, x, y)
+        if (!f.exists()) return null
+        val b = BitmapFactory.decodeFile(f.path)
+        if (b == null) { f.delete(); return null }
+        mem.put(k, b)
+        return b
     }
 
-    fun render(ctx: Context, clat: Double, clon: Double, plat: Double, plon: Double, size: Int, download: Boolean): Bitmap {
+    fun request(ctx: Context, L: Layer, z: Int, x: Int, y: Int, done: () -> Unit) {
+        val k = key(L, z, x, y)
+        val ft = failed[k]
+        if (ft != null && System.currentTimeMillis() - ft < 20000) return
+        if (!busy.add(k)) return
+        pool.execute {
+            try {
+                if (loadSync(ctx, L, z, x, y, true) == null) failed[k] = System.currentTimeMillis()
+            } catch (_: Throwable) {
+                failed[k] = System.currentTimeMillis()
+            } finally { busy.remove(k) }
+            done()
+        }
+    }
+
+    // ---- unduh area
+    val cancel = AtomicBoolean(false)
+
+    fun download(ctx: Context, L: Layer, ranges: List<Triple<Int, IntRange, IntRange>>, onProgress: (Int, Int) -> Unit): Int {
+        cancel.set(false)
+        val jobs = ranges.flatMap { (z, xr, yr) -> yr.flatMap { y -> xr.map { x -> Triple(z, x, y) } } }
+        val total = jobs.size
+        val done = AtomicInteger(0)
+        val ok = AtomicInteger(0)
+        val ex = Executors.newFixedThreadPool(4)
+        val latch = CountDownLatch(total)
+        for (j in jobs) ex.execute {
+            try {
+                if (!cancel.get() && fetch(ctx, L, j.first, j.second, j.third, true)) ok.incrementAndGet()
+            } catch (_: Throwable) {
+            } finally {
+                val d = done.incrementAndGet()
+                if (d % 10 == 0) onProgress(d, total)
+                if (d >= 16 && ok.get() == 0) cancel.set(true)   // tidak ada internet
+                latch.countDown()
+            }
+        }
+        latch.await()
+        ex.shutdown()
+        return ok.get()
+    }
+
+    // ---- peta mini untuk layar kamera dan foto
+    fun render(ctx: Context, L: Layer, clat: Double, clon: Double, plat: Double, plon: Double, size: Int, download: Boolean): Bitmap {
+        val zt = min(17, L.maxZt)
+        val n = (1 shl zt).toDouble()
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         c.drawColor(0xFFE8EAED.toInt())
-        val ts = T * size / WIN.toDouble()
-        val ctr = px(clat, clon)
-        val left = ctr[0] * ts - size / 2.0
-        val top = ctr[1] * ts - size / 2.0
+        val ts = 512.0 * size / WIN * 2.0.pow((17 - zt).toDouble())
+        val left = wx(clon) * n * ts - size / 2.0
+        val top = wy(clat) * n * ts - size / 2.0
         val p = Paint(Paint.FILTER_BITMAP_FLAG)
         for (ty in floor(top / ts).toInt()..floor((top + size) / ts).toInt()) {
             for (tx in floor(left / ts).toInt()..floor((left + size) / ts).toInt()) {
-                val f = file(ctx, tx, ty)
-                if (!f.exists() && download) fetch(ctx, tx, ty, false)
-                if (f.exists()) {
-                    val b = BitmapFactory.decodeFile(f.path)
-                    if (b == null) { f.delete(); continue }
-                    val dx = (tx * ts - left).toFloat()
-                    val dy = (ty * ts - top).toFloat()
-                    c.drawBitmap(b, null, RectF(dx, dy, dx + ts.toFloat(), dy + ts.toFloat()), p)
-                    b.recycle()
-                }
+                val b = loadSync(ctx, L, zt, tx, ty, download) ?: continue
+                val dx = (tx * ts - left).toFloat()
+                val dy = (ty * ts - top).toFloat()
+                c.drawBitmap(b, null, RectF(dx, dy, dx + ts.toFloat(), dy + ts.toFloat()), p)
             }
         }
-        val pp = px(plat, plon)
-        drawPin(c, (pp[0] * ts - left).toFloat(), (pp[1] * ts - top).toFloat(), size * 0.09f)
+        drawPin(c, (wx(plon) * n * ts - left).toFloat(), (wy(plat) * n * ts - top).toFloat(), size * 0.09f)
         val ap = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = size * 0.035f; color = 0xFF333333.toInt(); textAlign = Paint.Align.RIGHT }
-        val txt = "© OpenStreetMap © CARTO"
-        val bw = ap.measureText(txt) + size * 0.03f
-        c.drawRect(size - bw, size - size * 0.055f, size.toFloat(), size.toFloat(), Paint().apply { color = 0xB3FFFFFF.toInt() })
-        c.drawText(txt, size - size * 0.012f, size - size * 0.016f, ap)
+        while (ap.measureText(L.attr) > size * 0.95f) ap.textSize *= 0.95f
+        val bw = ap.measureText(L.attr) + size * 0.03f
+        c.drawRect(size - bw, size - ap.textSize * 1.6f, size.toFloat(), size.toFloat(), Paint().apply { color = 0xB3FFFFFF.toInt() })
+        c.drawText(L.attr, size - size * 0.012f, size - ap.textSize * 0.4f, ap)
         return bmp
     }
 
