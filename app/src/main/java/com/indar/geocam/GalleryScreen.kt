@@ -1,5 +1,6 @@
 package com.indar.geocam
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -81,6 +82,7 @@ fun GalleryScreen(onBack: () -> Unit) {
 
 @Composable
 private fun Detail(s: Shot, onSave: (Shot) -> Unit, onDelete: () -> Unit, onClose: () -> Unit) {
+    val ctx = LocalContext.current
     var n by remember { mutableStateOf(s.name) }
     var k by remember { mutableStateOf(s.kase) }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -95,6 +97,10 @@ private fun Detail(s: Shot, onSave: (Shot) -> Unit, onDelete: () -> Unit, onClos
                     TextButton(onClick = onDelete) { Text("Hapus") }
                     Button(onClick = { onSave(s.copy(name = n.trim(), kase = k.trim())) }) { Text("Simpan") }
                 }
+                OutlinedButton(onClick = {
+                    val ok = Store.saveToGallery(ctx, s.path)
+                    Toast.makeText(ctx, if (ok) "Tersimpan di galeri HP (Pictures/GeoCam)" else "Gagal menyimpan ke galeri", Toast.LENGTH_SHORT).show()
+                }, Modifier.fillMaxWidth()) { Text("Simpan foto ke galeri HP") }
             }
         }
     }

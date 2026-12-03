@@ -16,19 +16,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import org.osmdroid.config.Configuration
-import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Configuration.getInstance().apply {
-            load(this@MainActivity, getSharedPreferences("osm", 0))
-            userAgentValue = packageName
-            val base = File(getExternalFilesDir(null), "osm")
-            osmdroidBasePath = base
-            osmdroidTileCache = File(base, "tiles")
-        }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 Surface(Modifier.fillMaxSize()) { App() }

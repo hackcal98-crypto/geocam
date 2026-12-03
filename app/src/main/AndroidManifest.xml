@@ -8,6 +8,7 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <application
         android:label="GeoCam"
+        android:largeHeap="true"
         android:icon="@android:drawable/ic_menu_camera"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
         android:usesCleartextTraffic="false">
