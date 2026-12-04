@@ -13,7 +13,9 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
@@ -26,6 +28,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
@@ -33,6 +37,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.graphics.Color as C
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -75,6 +83,9 @@ fun CameraScreen(onGallery: () -> Unit) {
     var layerId by remember { mutableStateOf(prefs.getString("layer", "voy") ?: "voy") }
     var lastGeo by remember { mutableLongStateOf(0L) }
     var capture by remember { mutableStateOf<ImageCapture?>(null) }
+    var camRef by remember { mutableStateOf<Camera?>(null) }
+    var zoomRatio by remember { mutableFloatStateOf(1f) }
+    var focusPt by remember { mutableStateOf<Offset?>(null) }
     val camExec = remember { Executors.newSingleThreadExecutor() }
     val work = remember { Executors.newSingleThreadExecutor() }
     val main = remember { Handler(Looper.getMainLooper()) }
@@ -115,6 +126,23 @@ fun CameraScreen(onGallery: () -> Unit) {
         prefs.edit().putString("layer", id).apply()
     }
 
+    fun setZoom(r: Float) {
+        val c = camRef ?: return
+        val zs = c.cameraInfo.zoomState.value
+        val mn = zs?.minZoomRatio ?: 1f
+        val mx = zs?.maxZoomRatio ?: 1f
+        zoomRatio = r.coerceIn(mn, mx)
+        c.cameraControl.setZoomRatio(zoomRatio)
+    }
+
+    fun focusAt(o: Offset) {
+        val c = camRef ?: return
+        val pt = pv.meteringPointFactory.createPoint(o.x, o.y)
+        c.cameraControl.startFocusAndMetering(FocusMeteringAction.Builder(pt).build())
+        focusPt = o
+        main.postDelayed({ focusPt = null }, 1200)
+    }
+
     LaunchedEffect(front) {
         val p = ProcessCameraProvider.getInstance(ctx).get()
         val sel = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
@@ -130,6 +158,8 @@ fun CameraScreen(onGallery: () -> Unit) {
         }
         capture = cap
         hasFlash = cam.cameraInfo.hasFlashUnit()
+        camRef = cam
+        zoomRatio = 1f
         if (!hasFlash) flash = false
     }
 
@@ -205,6 +235,15 @@ fun CameraScreen(onGallery: () -> Unit) {
     Box(Modifier.fillMaxSize()) {
         AndroidView({ pv }, Modifier.fillMaxSize())
 
+        Box(Modifier.fillMaxSize()
+            .pointerInput(Unit) { detectTransformGestures { _, _, gz, _ -> if (gz != 1f) setZoom(zoomRatio * gz) } }
+            .pointerInput(Unit) { detectTapGestures(onTap = { focusAt(it) }) })
+        focusPt?.let { p ->
+            val half = with(LocalDensity.current) { 32.dp.toPx() }
+            Box(Modifier.offset { IntOffset((p.x - half).roundToInt(), (p.y - half).roundToInt()) }
+                .size(64.dp).border(2.dp, C(0xFFFFEB3B), CircleShape))
+        }
+
         Column(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Column(Modifier.background(C(0x66000000)).padding(6.dp)) {
                 Text("$hd° ${dirOf(hdView)}", color = C.White)
@@ -235,6 +274,15 @@ fun CameraScreen(onGallery: () -> Unit) {
         mapBmp?.let {
             Image(it.asImageBitmap(), null, Modifier.align(Alignment.BottomStart).padding(bottom = 110.dp)
                 .size(130.dp).alpha(0.85f).clickable { showMap = true })
+        }
+
+        Row(Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 8.dp, bottom = 120.dp)
+            .background(C(0x66000000)).padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("%.1fx".format(Locale.US, zoomRatio), color = C.White)
+            for (z in listOf(1f, 2f, 5f)) TextButton(onClick = { setZoom(z) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Text("${z.toInt()}x", color = if (zoomRatio.roundToInt() == z.toInt()) C(0xFFFFC107) else C.White)
+            }
         }
 
         Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp).fillMaxWidth(),

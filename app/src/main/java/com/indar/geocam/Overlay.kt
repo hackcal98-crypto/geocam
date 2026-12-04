@@ -90,7 +90,8 @@ fun stamp(ctx: Context, c: Canvas, w: Int, h: Int, l: Location?, hd: Float, ad: 
         "${hd.roundToInt() % 360}° ${dirOf(hd)}"
     )
     if (l == null) lines += "GPS belum terkunci" else {
-        if (ad.isNotEmpty()) lines += ad else lines += "%.6f, %.6f".format(Locale.US, l.latitude, l.longitude)
+        lines += ad
+        lines += "%.6f, %.6f".format(Locale.US, l.latitude, l.longitude)
         lines += "Altitude:%.1fmsnm".format(Locale.US, l.altitude)
         lines += "Speed:%.1fkm/h".format(Locale.US, l.speed * 3.6f)
     }

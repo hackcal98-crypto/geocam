@@ -49,7 +49,7 @@ fun MapScreen(loc: Location?, layerId: String, onLayer: (String) -> Unit, onSync
         val y0 = cwy - vs.height / 2.0 / w
         val y1 = cwy + vs.height / 2.0 / w
         val zi = floor(zoom).toInt()
-        return (zi..max(zi, 17)).map { min(it, L.maxZt) }.distinct().map { zt ->
+        return (zi..max(zi, 17)).map { min(it + L.off, L.maxZt) }.distinct().map { zt ->
             val n = 1 shl zt
             Triple(zt,
                 max(0, floor(x0 * n).toInt())..min(n - 1, floor(x1 * n).toInt()),
@@ -97,7 +97,7 @@ fun MapScreen(loc: Location?, layerId: String, onLayer: (String) -> Unit, onSync
             }
         }) {
             if (tick < 0) return@Canvas
-            val zt = min(floor(zoom).toInt(), L.maxZt)
+            val zt = min(floor(zoom).toInt() + L.off, L.maxZt)
             val w = 512.0 * 2.0.pow(zoom.toDouble())
             val ts = 512.0 * 2.0.pow((zoom - zt).toDouble())
             val left = cwx * w - vs.width / 2.0
@@ -140,7 +140,7 @@ fun MapScreen(loc: Location?, layerId: String, onLayer: (String) -> Unit, onSync
         }
 
         Column(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            for (ly in listOf(TileMap.VOY, TileMap.SAT)) {
+            for (ly in listOf(TileMap.STREET, TileMap.SAT)) {
                 if (ly.id == L.id) Button(onClick = { }) { Text(ly.label) }
                 else Button(onClick = { onLayer(ly.id) }, colors = ButtonDefaults.buttonColors(containerColor = C(0xCC000000))) { Text(ly.label) }
             }

@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.*
 
 class Layer(
-    val id: String, val label: String, val attr: String, val maxZt: Int, val ext: String,
+    val id: String, val label: String, val attr: String, val maxZt: Int, val off: Int, val ext: String,
     val urls: (Int, Int, Int) -> List<String>,
     val fallback: ((Int, Int, Int) -> String)? = null
 )
@@ -24,13 +24,19 @@ object TileMap {
     private const val WIN = 640
     private val subs = arrayOf("a", "b", "c", "d")
 
-    val VOY = Layer("voy", "Default", "© OpenStreetMap © CARTO", 19, "png",
-        { z, x, y -> listOf("https://${subs[(x + y) % 4]}.basemaps.cartocdn.com/rastertiles/voyager/$z/$x/$y@2x.png") },
+    val STREET = Layer("str", "Default", "Esri, HERE, Garmin, © OSM contributors", 19, 1, "png",
+        { z, x, y -> listOf("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$x") },
         { z, x, y -> "https://tile.openstreetmap.org/$z/$x/$y.png" })
-    val SAT = Layer("sat", "Satelit", "Imagery © Esri, Maxar, Earthstar Geographics", 17, "jpg",
+    val SAT = Layer("sat", "Satelit", "Imagery © Esri, Maxar, Earthstar Geographics", 17, 0, "jpg",
         { z, x, y -> listOf("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/$z/$y/$x") })
 
-    fun layer(id: String) = if (id == "sat") SAT else VOY
+    fun layer(id: String) = if (id == "sat") SAT else STREET
+
+    /** Hapus cache lama yang berisi ubin rusak ("API KEY REQUIRED"). */
+    fun cleanOld(ctx: Context) {
+        File(ctx.getExternalFilesDir(null), "tiles/voy").deleteRecursively()
+        File(ctx.getExternalFilesDir(null), "tiles17").deleteRecursively()
+    }
 
     fun wx(lon: Double) = (lon + 180.0) / 360.0
     fun wy(lat: Double): Double {
@@ -41,14 +47,7 @@ object TileMap {
     private fun target(ctx: Context, L: Layer, z: Int, x: Int, y: Int) =
         File(ctx.getExternalFilesDir(null), "tiles/${L.id}/$z/$x/$y.${L.ext}")
 
-    private fun file(ctx: Context, L: Layer, z: Int, x: Int, y: Int): File {
-        val f = target(ctx, L, z, x, y)
-        if (!f.exists() && L.id == "voy" && z == 17) {
-            val old = File(ctx.getExternalFilesDir(null), "tiles17/$x/$y.png")   // unduhan versi lama
-            if (old.exists()) return old
-        }
-        return f
-    }
+    private fun file(ctx: Context, L: Layer, z: Int, x: Int, y: Int) = target(ctx, L, z, x, y)
 
     fun fetch(ctx: Context, L: Layer, z: Int, x: Int, y: Int, bulk: Boolean): Boolean {
         val have = file(ctx, L, z, x, y)
@@ -139,7 +138,7 @@ object TileMap {
 
     // ---- peta mini untuk layar kamera dan foto
     fun render(ctx: Context, L: Layer, clat: Double, clon: Double, plat: Double, plon: Double, size: Int, download: Boolean): Bitmap {
-        val zt = min(17, L.maxZt)
+        val zt = min(17 + L.off, L.maxZt)
         val n = (1 shl zt).toDouble()
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
