@@ -3,6 +3,11 @@ package com.indar.geocam
 import android.content.ContentValues
 import android.content.Context
 import android.os.Environment
+import androidx.exifinterface.media.ExifInterface
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Locale
 import android.provider.MediaStore
 import org.json.JSONArray
 import org.json.JSONObject
@@ -25,6 +30,44 @@ object Store {
         val a = JSONArray()
         list.forEach { a.put(JSONObject().put("p", it.path).put("t", it.time).put("n", it.name).put("k", it.kase)) }
         file(c).writeText(a.toString())
+    }
+
+    private const val MAGIC = "GEOCAM1"
+
+    /** Simpan nama dan kasus di dalam file foto (EXIF), supaya ikut terbawa saat foto dibackup. */
+    fun writeMeta(path: String, name: String, kase: String) {
+        try {
+            val ex = ExifInterface(path)
+            ex.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION,
+                "$MAGIC|${URLEncoder.encode(name, "UTF-8")}|${URLEncoder.encode(kase, "UTF-8")}")
+            ex.saveAttributes()
+        } catch (_: Exception) { }
+    }
+
+    fun readMeta(path: String): Pair<String, String> = try {
+        val p = (ExifInterface(path).getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION) ?: "").split("|")
+        if (p.size >= 3 && p[0] == MAGIC) Pair(URLDecoder.decode(p[1], "UTF-8"), URLDecoder.decode(p[2], "UTF-8"))
+        else Pair("", "")
+    } catch (e: Exception) { Pair("", "") }
+
+    /** Muat daftar foto dan tambahkan foto yang ada di folder Pictures tetapi belum tercatat (misalnya hasil backup). */
+    fun sync(c: Context): List<Shot> {
+        val cur = load(c).toMutableList()
+        val dir = c.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: return cur
+        val known = cur.map { it.path }.toHashSet()
+        val fmt = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+        var changed = false
+        dir.walkTopDown()
+            .filter { it.isFile && it.extension.lowercase() in listOf("jpg", "jpeg") && it.path !in known }
+            .forEach { f ->
+                val m = Regex("GEO_(\\d{8}_\\d{6})").find(f.name)
+                val t = m?.let { try { fmt.parse(it.groupValues[1])?.time } catch (_: Exception) { null } } ?: f.lastModified()
+                val meta = readMeta(f.path)
+                cur += Shot(f.path, t, meta.first, meta.second)
+                changed = true
+            }
+        if (changed) save(c, cur)
+        return cur
     }
 
     fun nextIndex(c: Context): Int {

@@ -13,6 +13,17 @@ android {
         versionCode = 1
         versionName = "1.0"
     }
+    signingConfigs {
+        create("fixed") {
+            storeFile = file("geocam.keystore")
+            storePassword = "geocam123"
+            keyAlias = "geocam"
+            keyPassword = "geocam123"
+        }
+    }
+    buildTypes {
+        getByName("debug") { signingConfig = signingConfigs.getByName("fixed") }
+    }
     buildFeatures { compose = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }

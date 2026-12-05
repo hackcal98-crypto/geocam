@@ -16,30 +16,81 @@ import kotlin.math.roundToInt
 private val DIRS = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 fun dirOf(h: Float) = DIRS[((h + 22.5f) / 45f).toInt() % 8]
 
-/** Alamat: Jalan, Kecamatan, Kabupaten, Provinsi. Butuh internet. */
-fun lookupAddress(ctx: Context, lat: Double, lon: Double): List<String>? {
+private fun norm(s: String): String = when {
+    s.startsWith("Kec. ") -> "Kecamatan " + s.removePrefix("Kec. ")
+    s.startsWith("Kab. ") -> "Kabupaten " + s.removePrefix("Kab. ")
+    else -> s
+}
+
+private fun httpGet(u: String): String {
+    val c = URL(u).openConnection() as HttpURLConnection
+    c.connectTimeout = 6000
+    c.readTimeout = 6000
+    c.setRequestProperty("User-Agent", "GeoCam/1.0 (Android field photo app)")
+    c.setRequestProperty("Accept-Language", "id")
+    if (c.responseCode != 200) throw java.io.IOException("HTTP ${c.responseCode}")
+    return c.inputStream.bufferedReader().use { it.readText() }
+}
+
+/** Alamat lengkap: Jalan, Desa/Kelurahan, Kecamatan, Kabupaten, Provinsi. Butuh internet. Hasil: (daftar baris atau null, pesan error). */
+fun lookupAddress(ctx: Context, lat: Double, lon: Double): Pair<List<String>?, String> {
+    val errs = mutableListOf<String>()
+    var road: String? = null
+    var desa: String? = null
+    var kec: String? = null
+    var kab: String? = null
+    var prov: String? = null
+
+    // 1. Geocoder bawaan HP
     try {
         if (Geocoder.isPresent()) {
             @Suppress("DEPRECATION")
             val a = Geocoder(ctx, Locale("id", "ID")).getFromLocation(lat, lon, 1)?.firstOrNull()
-            if (a != null && (a.subAdminArea != null || a.adminArea != null)) {
-                val road = a.thoroughfare?.takeIf { it.isNotBlank() && !it.contains("unnamed", true) } ?: "Jalan Tanpa Nama"
-                return listOfNotNull(road, a.locality ?: a.subLocality, a.subAdminArea, a.adminArea)
+            if (a != null) {
+                val parts = (a.getAddressLine(0) ?: "").split(", ").map { norm(it.trim()) }
+                road = a.thoroughfare?.takeIf { it.isNotBlank() && !it.contains("unnamed", true) }
+                desa = a.subLocality
+                kec = parts.firstOrNull { it.startsWith("Kecamatan", true) }
+                kab = a.subAdminArea ?: parts.firstOrNull { it.startsWith("Kabupaten") || it.startsWith("Kota ") }
+                prov = a.adminArea
+            } else errs += "Geocoder kosong"
+        } else errs += "Geocoder tidak tersedia"
+    } catch (e: Exception) { errs += "Geocoder: ${e.javaClass.simpleName}" }
+
+    // 2. OpenStreetMap Nominatim (mengisi yang masih kosong)
+    if (road == null || kec == null || kab == null || prov == null) {
+        try {
+            val j = JSONObject(httpGet("https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&accept-language=id&lat=$lat&lon=$lon"))
+            val ad = j.getJSONObject("address")
+            val vals = ad.keys().asSequence().map { ad.optString(it) }.filter { it.isNotBlank() }.toList()
+            fun g(vararg k: String): String? = k.firstNotNullOfOrNull { key -> ad.optString(key).takeIf { s -> s.isNotBlank() } }
+            road = road ?: g("road")?.let { if (it.startsWith("Jalan", true) || it.startsWith("Jl", true)) it else "Jalan $it" }
+            desa = desa ?: g("village", "suburb", "neighbourhood", "hamlet")
+            kec = kec ?: vals.firstOrNull { it.startsWith("Kecamatan", true) } ?: g("municipality", "city_district")
+            kab = kab ?: vals.firstOrNull { it.startsWith("Kabupaten", true) || it.startsWith("Kota ", true) } ?: g("county", "city")
+            prov = prov ?: g("state")
+        } catch (e: Exception) { errs += "OSM: ${e.message ?: e.javaClass.simpleName}" }
+    }
+
+    // 3. BigDataCloud (cadangan untuk kabupaten dan provinsi)
+    if (kab == null || prov == null) {
+        try {
+            val j = JSONObject(httpGet("https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=$lat&longitude=$lon&localityLanguage=id"))
+            val adm = j.optJSONObject("localityInfo")?.optJSONArray("administrative")
+            if (adm != null) {
+                for (i in 0 until adm.length()) {
+                    val n = adm.getJSONObject(i).optString("name")
+                    if (kec == null && n.startsWith("Kecamatan", true)) kec = n
+                    if (kab == null && (n.startsWith("Kabupaten", true) || n.startsWith("Kota ", true))) kab = n
+                }
             }
-        }
-    } catch (_: Exception) { }
-    try {
-        val u = URL("https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&accept-language=id&lat=$lat&lon=$lon")
-        val c = u.openConnection() as HttpURLConnection
-        c.connectTimeout = 5000
-        c.readTimeout = 5000
-        c.setRequestProperty("User-Agent", "GeoCam/1.0 (Android field photo app)")
-        if (c.responseCode != 200) return null
-        val ad = JSONObject(c.inputStream.bufferedReader().readText()).getJSONObject("address")
-        fun g(vararg k: String): String? = k.firstNotNullOfOrNull { key -> ad.optString(key).takeIf { s -> s.isNotBlank() } }
-        val road = g("road")?.let { if (it.startsWith("Jalan", true) || it.startsWith("Jl", true)) it else "Jalan $it" } ?: "Jalan Tanpa Nama"
-        return listOfNotNull(road, g("municipality", "city_district", "suburb"), g("county", "city"), g("state"))
-    } catch (_: Exception) { return null }
+            prov = prov ?: j.optString("principalSubdivision").takeIf { it.isNotBlank() }
+            desa = desa ?: j.optString("locality").takeIf { it.isNotBlank() }
+        } catch (e: Exception) { errs += "BDC: ${e.message ?: e.javaClass.simpleName}" }
+    }
+
+    val lines = listOfNotNull(road ?: "Jalan Tanpa Nama", desa, kec, kab, prov)
+    return if (kab != null || prov != null) Pair(lines, "") else Pair(null, errs.joinToString("; "))
 }
 
 /** Kompas fisik: cincin berputar mengikuti arah, jarum biru tetap menghadap atas. */
@@ -80,7 +131,7 @@ fun drawCompass(c: Canvas, cx: Float, cy: Float, r: Float, hd: Float) {
 
 /** Gambar semua keterangan pada kanvas tegak (lebar w, tinggi h). */
 fun stamp(ctx: Context, c: Canvas, w: Int, h: Int, l: Location?, hd: Float, ad: List<String>, t: Long, idx: Int, layer: String) {
-    val ts = w * 0.021f   // tinggi blok teks sekitar 70% tinggi peta
+    val ts = w * 0.019f
     val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE; textSize = ts; textAlign = Paint.Align.RIGHT
         setShadowLayer(ts / 7, 1f, 1f, Color.BLACK)
@@ -94,6 +145,7 @@ fun stamp(ctx: Context, c: Canvas, w: Int, h: Int, l: Location?, hd: Float, ad: 
         lines += "%.6f, %.6f".format(Locale.US, l.latitude, l.longitude)
         lines += "Altitude:%.1fmsnm".format(Locale.US, l.altitude)
         lines += "Speed:%.1fkm/h".format(Locale.US, l.speed * 3.6f)
+        if (l.hasAccuracy()) lines += "Akurasi:±%.0fm".format(Locale.US, l.accuracy)
     }
     lines += "Index number: $idx"
     var y = h - ts * 0.35f

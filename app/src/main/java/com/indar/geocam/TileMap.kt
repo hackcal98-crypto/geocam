@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.*
 
 class Layer(
-    val id: String, val label: String, val attr: String, val maxZt: Int, val off: Int, val ext: String,
+    val id: String, val label: String, val attr: String, val maxZt: Int, val off: Int, val cap: Int, val ext: String,
     val urls: (Int, Int, Int) -> List<String>,
     val fallback: ((Int, Int, Int) -> String)? = null
 )
@@ -24,10 +24,10 @@ object TileMap {
     private const val WIN = 640
     private val subs = arrayOf("a", "b", "c", "d")
 
-    val STREET = Layer("str", "Default", "Esri, HERE, Garmin, © OSM contributors", 19, 1, "png",
-        { z, x, y -> listOf("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$x") },
-        { z, x, y -> "https://tile.openstreetmap.org/$z/$x/$y.png" })
-    val SAT = Layer("sat", "Satelit", "Imagery © Esri, Maxar, Earthstar Geographics", 17, 0, "jpg",
+    val STREET = Layer("osm", "Default", "© OpenStreetMap contributors", 19, 1, 2000, "png",
+        { z, x, y -> listOf("https://tile.openstreetmap.org/$z/$x/$y.png") },
+        { z, x, y -> "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$x" })
+    val SAT = Layer("sat", "Satelit", "Imagery © Esri, Maxar, Earthstar Geographics", 17, 0, 6000, "jpg",
         { z, x, y -> listOf("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/$z/$y/$x") })
 
     fun layer(id: String) = if (id == "sat") SAT else STREET
@@ -35,6 +35,7 @@ object TileMap {
     /** Hapus cache lama yang berisi ubin rusak ("API KEY REQUIRED"). */
     fun cleanOld(ctx: Context) {
         File(ctx.getExternalFilesDir(null), "tiles/voy").deleteRecursively()
+        File(ctx.getExternalFilesDir(null), "tiles/str").deleteRecursively()
         File(ctx.getExternalFilesDir(null), "tiles17").deleteRecursively()
     }
 
@@ -49,27 +50,37 @@ object TileMap {
 
     private fun file(ctx: Context, L: Layer, z: Int, x: Int, y: Int) = target(ctx, L, z, x, y)
 
+    @Volatile var lastError: String = ""
+
     fun fetch(ctx: Context, L: Layer, z: Int, x: Int, y: Int, bulk: Boolean): Boolean {
         val have = file(ctx, L, z, x, y)
         if (have.exists() && have.length() > 0) return true
         val f = target(ctx, L, z, x, y)
         val urls = L.urls(z, x, y).toMutableList()
-        if (!bulk) L.fallback?.let { urls += it(z, x, y) }
+        L.fallback?.let { urls += it(z, x, y) }
+        val errs = mutableListOf<String>()
         for (u in urls) {
+            val host = URL(u).host
             try {
                 val c = URL(u).openConnection() as HttpURLConnection
-                c.connectTimeout = 4000
-                c.readTimeout = 4000
+                c.connectTimeout = 5000
+                c.readTimeout = 5000
                 c.setRequestProperty("User-Agent", "GeoCam/1.0 (Android field photo app)")
-                if (c.responseCode == 200) {
+                val code = c.responseCode
+                if (code == 200) {
                     f.parentFile?.mkdirs()
                     val tmp = File(f.path + ".tmp")
                     c.inputStream.use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
-                    if (tmp.length() > 0 && tmp.renameTo(f)) return true
-                }
+                    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(tmp.path, o)
+                    if (o.outWidth > 0 && tmp.renameTo(f)) { lastError = ""; return true }
+                    tmp.delete()
+                    errs += "$host: gambar tidak valid"
+                } else errs += "$host: HTTP $code"
                 c.disconnect()
-            } catch (_: Exception) { }
+            } catch (e: Exception) { errs += "$host: ${e.javaClass.simpleName}" }
         }
+        lastError = errs.joinToString("; ")
         return false
     }
 

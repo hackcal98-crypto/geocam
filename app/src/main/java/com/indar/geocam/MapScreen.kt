@@ -21,6 +21,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.concurrent.thread
 import kotlin.math.*
 
@@ -59,8 +60,8 @@ fun MapScreen(loc: Location?, layerId: String, onLayer: (String) -> Unit, onSync
 
     fun askDownload() {
         val a = area()
-        if (a.tiles() > 6000) {
-            Toast.makeText(ctx, "Area terlalu luas (${a.tiles()} petak). Perbesar (zoom in) dulu, maksimal 6000 petak.", Toast.LENGTH_LONG).show()
+        if (a.tiles() > L.cap) {
+            Toast.makeText(ctx, "Area terlalu luas (${a.tiles()} petak). Perbesar (zoom in) dulu, maksimal ${L.cap} petak.", Toast.LENGTH_LONG).show()
         } else pending = a
     }
 
@@ -156,6 +157,15 @@ fun MapScreen(loc: Location?, layerId: String, onLayer: (String) -> Unit, onSync
             Button(onClick = onSync) { Text("Sinkron GPS") }
         }
         Button(onClick = { askDownload() }, Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(8.dp)) { Text("Unduh area ini") }
+
+        val err = remember(tick) { TileMap.lastError }
+        if (err.isNotEmpty()) Text(
+            if (err.contains("UnknownHost") || err.contains("Unable to resolve")) "Tidak ada internet. Unduh area peta dulu di tempat yang ada sinyal."
+            else "Peta gagal dimuat: $err",
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 190.dp)
+                .background(C(0xDD000000)).padding(8.dp),
+            color = C(0xFFFFCA28), fontSize = 12.sp
+        )
 
         if (dlText.isNotEmpty()) Row(
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 130.dp).background(C(0xDD000000)).padding(8.dp),

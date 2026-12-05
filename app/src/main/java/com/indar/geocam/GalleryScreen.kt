@@ -43,7 +43,11 @@ private fun Set<String>.toggle(p: String) = if (p in this) this - p else this + 
 fun GalleryScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
     val main = remember { Handler(Looper.getMainLooper()) }
-    var shots by remember { mutableStateOf(Store.load(ctx)) }
+    var shots by remember { mutableStateOf(Store.sync(ctx)) }
+    LaunchedEffect(Unit) {
+        val named = shots.filter { it.name.isNotBlank() || it.kase.isNotBlank() }
+        thread { named.forEach { if (Store.readMeta(it.path) != Pair(it.name, it.kase)) Store.writeMeta(it.path, it.name, it.kase) } }
+    }
     var q by remember { mutableStateOf("") }
     var open by remember { mutableStateOf<Shot?>(null) }
     var sel by remember { mutableStateOf(setOf<String>()) }
@@ -144,6 +148,7 @@ fun GalleryScreen(onBack: () -> Unit) {
             onSave = { n ->
                 shots = shots.map { if (it.path == n.path) n else it }
                 Store.save(ctx, shots); open = null
+                thread { Store.writeMeta(n.path, n.name, n.kase) }
             },
             onDelete = {
                 File(s.path).delete()

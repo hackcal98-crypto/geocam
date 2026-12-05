@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -75,6 +76,7 @@ fun CameraScreen(onGallery: () -> Unit) {
     var loc by remember { mutableStateOf<Location?>(null) }
     var heading by remember { mutableFloatStateOf(0f) }
     var addrInfo by remember { mutableStateOf<Pair<List<String>, Location>?>(null) }
+    var addrStatus by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var front by remember { mutableStateOf(false) }
     var flash by remember { mutableStateOf(false) }
@@ -98,8 +100,9 @@ fun CameraScreen(onGallery: () -> Unit) {
             if (System.currentTimeMillis() - lastGeo > 60000) {
                 lastGeo = System.currentTimeMillis()
                 thread {
-                    val a = lookupAddress(ctx, l.latitude, l.longitude)
-                    if (a != null) addrInfo = a to l else lastGeo = System.currentTimeMillis() - 45000
+                    val (a, err) = lookupAddress(ctx, l.latitude, l.longitude)
+                    if (a != null) { addrInfo = a to l; addrStatus = "" }
+                    else { addrStatus = err; lastGeo = System.currentTimeMillis() - 45000 }
                 }
             }
         }
@@ -245,7 +248,7 @@ fun CameraScreen(onGallery: () -> Unit) {
         }
 
         Column(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Column(Modifier.background(C(0x66000000)).padding(6.dp)) {
+            Column(Modifier.widthIn(max = 240.dp).background(C(0x66000000)).padding(6.dp)) {
                 Text("$hd° ${dirOf(hdView)}", color = C.White)
                 val l = loc
                 if (l == null) Text("Mencari GPS…", color = C.White)
@@ -257,6 +260,12 @@ fun CameraScreen(onGallery: () -> Unit) {
                         Text("Akurasi ±%.0f m".format(Locale.US, l.accuracy), color = col)
                     }
                 }
+                val ai = addrInfo
+                if (ai != null) Text(ai.first.joinToString(", "), color = C.White, fontSize = 11.sp, maxLines = 4)
+                else Text(
+                    if (addrStatus.isBlank()) "Alamat: mencari… (butuh internet)" else "Alamat belum ada. $addrStatus",
+                    color = C(0xFFFFCA28), fontSize = 11.sp, maxLines = 4
+                )
             }
             Button(onClick = { syncGps() }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text("Sinkron GPS") }
         }
